@@ -1,0 +1,90 @@
+name: Build & Release macOS App
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'App version (e.g. 1.0.0)'
+        required: false
+        default: ''
+      arch:
+        description: 'Target architecture'
+        required: false
+        default: 'universal'
+        type: choice
+        options:
+          - universal
+          - arm64
+          - x86_64
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ inputs.arch || 'universal' }})
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift & macOS toolchain info
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Resolve version & architecture
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.1.${{ github.run_number }}"
+          fi
+
+          ARCH="${{ inputs.arch || 'universal' }}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=$VERSION arch=$ARCH"
+
+      - name: Package .app, .zip, and .dmg
+        run: |
+          chmod +x scripts/package.sh scripts/make_icon.swift
+          bash scripts/package.sh \
+            --version "${{ steps.meta.outputs.version }}" \
+            --build "${{ github.run_number }}" \
+            --arch "${{ steps.meta.outputs.arch }}"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AStockVolume-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: AStockVolume ${{ github.ref_name }}
+          make_latest: 'true'
+          generate_release_notes: true
+          files: |
+            dist/*.dmg
+            dist/*.zip
