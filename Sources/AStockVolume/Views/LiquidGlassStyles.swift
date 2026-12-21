@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 让 MenuBarExtra 弹窗真正呈现 behind-window 毛玻璃透底效果，并应用符合 macOS 规范的大连续圆角
+/// 让弹窗真正呈现 behind-window 毛玻璃透底效果，并使用与 SwiftUI 连续圆角严格一致的 maskImage 裁剪
 struct BehindWindowVibrancyView: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .hudWindow
     var cornerRadius: CGFloat = 26
@@ -13,6 +13,7 @@ struct BehindWindowVibrancyView: NSViewRepresentable {
         view.state = .active
         view.isEmphasized = true
         view.windowCornerRadius = cornerRadius
+        view.applyMask()
         return view
     }
 
@@ -20,8 +21,10 @@ struct BehindWindowVibrancyView: NSViewRepresentable {
         nsView.material = material
         nsView.blendingMode = .behindWindow
         nsView.state = .active
-        nsView.windowCornerRadius = cornerRadius
-        nsView.applyWindowStyling()
+        if nsView.windowCornerRadius != cornerRadius {
+            nsView.windowCornerRadius = cornerRadius
+            nsView.applyMask()
+        }
     }
 }
 
@@ -30,42 +33,67 @@ final class TransparentWindowVisualEffectView: NSVisualEffectView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        applyWindowStyling()
-        // 延迟一帧再次同步，确保 NSPanel / Popover 布局完成后圆角与阴影生效
-        DispatchQueue.main.async { [weak self] in
-            self?.applyWindowStyling()
-        }
+        applyMask()
+        guard let window else { return }
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.invalidateShadow()
     }
 
     override func layout() {
         super.layout()
-        applyCornerMask(to: self, radius: windowCornerRadius)
+        wantsLayer = true
+        layer?.cornerRadius = windowCornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
     }
 
-    func applyWindowStyling() {
-        applyCornerMask(to: self, radius: windowCornerRadius)
+    func applyMask() {
+        wantsLayer = true
+        layer?.cornerRadius = windowCornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        maskImage = Self.makeContinuousCornerMaskImage(radius: windowCornerRadius)
+        window?.invalidateShadow()
+    }
 
-        guard let window else { return }
-        window.isOpaque = false
-        window.backgroundColor = .clear
+    /// 通过 CALayer(.continuous) 渲染与 SwiftUI RoundedRectangle(style: .continuous) 像素级一致的可拉伸圆角遮罩
+    private static func makeContinuousCornerMaskImage(radius: CGFloat) -> NSImage {
+        let extent = ceil(radius * 1.6)
+        let side = extent * 2 + 2
+        let scale: CGFloat = 2.0
+        let pixelSide = Int(side * scale)
 
-        if let contentView = window.contentView {
-            applyCornerMask(to: contentView, radius: windowCornerRadius)
-            if let frameView = contentView.superview {
-                applyCornerMask(to: frameView, radius: windowCornerRadius)
-                for subview in frameView.subviews where subview is NSVisualEffectView {
-                    applyCornerMask(to: subview, radius: windowCornerRadius)
-                }
-            }
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelSide,
+            height: pixelSide,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return NSImage(size: NSSize(width: side, height: side))
         }
-        window.invalidateShadow()
-    }
 
-    private func applyCornerMask(to view: NSView, radius: CGFloat) {
-        view.wantsLayer = true
-        view.layer?.cornerRadius = radius
-        view.layer?.cornerCurve = .continuous
-        view.layer?.masksToBounds = true
+        ctx.scaleBy(x: scale, y: scale)
+
+        let layer = CALayer()
+        layer.frame = CGRect(x: 0, y: 0, width: side, height: side)
+        layer.backgroundColor = NSColor.black.cgColor
+        layer.cornerRadius = radius
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+        layer.render(in: ctx)
+
+        guard let cgImage = ctx.makeImage() else {
+            return NSImage(size: NSSize(width: side, height: side))
+        }
+
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: side, height: side))
+        image.capInsets = NSEdgeInsets(top: extent, left: extent, bottom: extent, right: extent)
+        image.resizingMode = .stretch
+        return image
     }
 }
 
